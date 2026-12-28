@@ -21,7 +21,8 @@ module, without OpenUSD. The module is per platform; all can sit side by side in
 |---|---|
 | macOS arm64 (Apple Silicon) | `_nproto_kernel.cpython-313-darwin.so` |
 | Windows x64 | `_nproto_kernel.cp313-win_amd64.pyd` |
-| Windows ARM64 | `_nproto_kernel.cp313-win_arm64.pyd` |
+| Windows ARM64, Blender 5.0 | `_nproto_kernel.cp311-win_arm64.pyd` |
+| Windows ARM64, Blender 5.1 onward | `_nproto_kernel.cp313-win_arm64.pyd` |
 | Linux x64 | `_nproto_kernel.cpython-313-x86_64-linux-gnu.so` |
 
 Upstream's PyPI wheels can't be used: they are for Python 3.12 (Blender 5.2 runs 3.13) and have none of our additions.
@@ -75,19 +76,22 @@ cmake -S kernel_build -B kernel_build/build -A x64 -DPython3_EXECUTABLE=C:/Pytho
 cmake --build kernel_build/build --config Release
 ```
 
-For native Windows ARM64, install the Visual Studio ARM64 C++ build tools and use the
-ARM64 edition of CPython 3.13. Configure a separate build directory from x64:
+For native Windows ARM64, install the Visual Studio ARM64 C++ build tools and the ARM64
+editions of CPython 3.11 and 3.13. Blender 5.0 uses Python 3.11. Blender 5.1, 5.2 and
+5.3 use Python 3.13. Build both modules in an ARM64 build directory:
 
 ```powershell
-cmake -S kernel_build -B third_party/build-arm64 -A ARM64 -DPython3_EXECUTABLE=C:/Python313-arm64/python.exe
+cmake -S kernel_build -B third_party/build-arm64 -A ARM64 -DBLENDER_PYTHON_VERSION=3.11 -DPython3_EXECUTABLE=C:/Python311-arm64/python.exe
+cmake --build third_party/build-arm64 --config Release --parallel 4
+cmake -S kernel_build -B third_party/build-arm64 -A ARM64 -DBLENDER_PYTHON_VERSION=3.13 -DPython3_EXECUTABLE=C:/Python313-arm64/python.exe
 cmake --build third_party/build-arm64 --config Release --parallel 4
 python tools/package_extension.py --split
 ```
 
 Install the `-windows_arm64.zip` from `dist/` in native ARM64 Blender using
 **Edit → Preferences → Get Extensions → Install from Disk…**. The
-**Windows ARM64 extension** Actions workflow also builds this ZIP and uploads it
-after checking the kernel in native Blender. The Windows test watchdog needs
+**Windows ARM64 extension** Actions workflow includes both modules in one ZIP and
+tests it against `blender_version_min` from the extension manifest. The Windows test watchdog needs
 `psutil` installed in the Python that runs `tools/run_headless.py`.
 
 The Windows module uses the static C runtime, so it needs no Visual C++ redistributable: the worker jobs run Blender's `python.exe`, not `blender.exe`, and must find everything without it.

@@ -1,10 +1,9 @@
 # Builds the USD BRep (SMLib) kernel + its Python bindings as ONE extension
-# module for Blender's bundled Python 3.13, without OpenUSD. macOS, Windows, Linux.
+# module for Blender's bundled Python, without OpenUSD. macOS, Windows, Linux.
 #
-# It needs a CPython 3.13 with its headers -- the version Blender 5.x runs; the
-# module then loads into Blender's own 3.13. (Blender's bundled Python has no
-# Python.h, only pyconfig.h.) Without -DPython3_EXECUTABLE a python3.13 on the
-# PATH is used.
+# It needs CPython headers matching Blender's interpreter: 3.13 for Blender
+# 5.1 onward, or 3.11 for Blender 5.0. (Blender's bundled Python has no Python.h.)
+# Set -DBLENDER_PYTHON_VERSION=3.11 for Blender 5.0; the default is 3.13.
 #
 #   macOS    cmake -S kernel_build -B kernel_build/build -DCMAKE_BUILD_TYPE=Release \
 #                  -DPython3_EXECUTABLE=/opt/homebrew/bin/python3.13          (brew install python@3.13)
@@ -20,6 +19,8 @@
 # Output, copied into the add-on's kernel/ folder (Python picks the one for its platform):
 #   _nproto_kernel.cpython-313-darwin.so            macOS arm64
 #   _nproto_kernel.cp313-win_amd64.pyd              Windows x64
+#   _nproto_kernel.cp311-win_arm64.pyd              Windows ARM64, Blender 5.0
+#   _nproto_kernel.cp313-win_arm64.pyd              Windows ARM64, Blender 5.1 onward
 #   _nproto_kernel.cpython-313-x86_64-linux-gnu.so  Linux x64
 
 cmake_minimum_required(VERSION 3.20)
@@ -46,15 +47,16 @@ set(PYBIND11_INCLUDE ${ROOT}/third_party/pybind11_pkg/pybind11/include CACHE PAT
 set(EIGEN_INCLUDE ${ROOT}/third_party/eigen CACHE PATH "Eigen 3.4 headers (sparse solvers for the add-on)")
 set(ADDON_KERNEL_DIR ${ROOT}/blender_nurbs/kernel CACHE PATH "Where to copy the built module")
 
-# --- Python 3.13 (Blender 5.x): headers, extension suffix, and on Windows the
+# --- Blender's Python: headers, extension suffix, and on Windows the
 #     import library. BLENDER_PYTHON_INCLUDE / PY_SUFFIX set by hand still win
 #     (older build trees configured them for Homebrew's Python on macOS).
-set(BLENDER_PYTHON_INCLUDE "" CACHE PATH "Python 3.13 include dir (empty: from the Python found)")
+set(BLENDER_PYTHON_VERSION "3.13" CACHE STRING "Python minor version bundled by the target Blender")
+set(BLENDER_PYTHON_INCLUDE "" CACHE PATH "Python include dir (empty: from the Python found)")
 set(PY_SUFFIX "" CACHE STRING "Extension suffix (empty: the Python's EXT_SUFFIX)")
-set(PY_IMPLIB "" CACHE FILEPATH "Windows: python313.lib (empty: from the Python found)")
+set(PY_IMPLIB "" CACHE FILEPATH "Windows: Python import library (empty: from the Python found)")
 if(WIN32 OR NOT BLENDER_PYTHON_INCLUDE OR NOT PY_SUFFIX)
   if(NOT Python3_EXECUTABLE)
-    find_package(Python3 3.13 EXACT REQUIRED COMPONENTS Interpreter)
+    find_package(Python3 ${BLENDER_PYTHON_VERSION} EXACT REQUIRED COMPONENTS Interpreter)
   endif()
   # asked of the interpreter itself: CMake's FindPython does not find the
   # headers of Blender's bundled Python (its build-time config points elsewhere)
@@ -67,8 +69,8 @@ if(WIN32 OR NOT BLENDER_PYTHON_INCLUDE OR NOT PY_SUFFIX)
   list(GET _py 1 _py_suffix)
   list(GET _py 2 _py_lib)
   list(GET _py 3 _py_ver)
-  if(NOT _py_ver STREQUAL "3.13")
-    message(WARNING "Python ${_py_ver} at ${Python3_EXECUTABLE}: Blender 5.x runs Python 3.13, the module would not load there")
+  if(NOT _py_ver STREQUAL BLENDER_PYTHON_VERSION)
+    message(WARNING "Python ${_py_ver} at ${Python3_EXECUTABLE}: the target Blender uses Python ${BLENDER_PYTHON_VERSION}")
   endif()
   if(NOT BLENDER_PYTHON_INCLUDE)
     set(BLENDER_PYTHON_INCLUDE ${_py_inc})
@@ -81,10 +83,10 @@ if(WIN32 OR NOT BLENDER_PYTHON_INCLUDE OR NOT PY_SUFFIX)
   endif()
 endif()
 if(NOT EXISTS ${BLENDER_PYTHON_INCLUDE}/Python.h)
-  message(FATAL_ERROR "No Python.h in ${BLENDER_PYTHON_INCLUDE}: point -DPython3_EXECUTABLE at a Python 3.13 with its headers")
+  message(FATAL_ERROR "No Python.h in ${BLENDER_PYTHON_INCLUDE}: point -DPython3_EXECUTABLE at Python ${BLENDER_PYTHON_VERSION} with its headers")
 endif()
 if(WIN32 AND NOT EXISTS ${PY_IMPLIB})
-  message(FATAL_ERROR "No ${PY_IMPLIB}: a python.org Python 3.13 install has it (libs\\python313.lib); pass -DPython3_EXECUTABLE=<that python.exe>")
+  message(FATAL_ERROR "No ${PY_IMPLIB}: pass -DPython3_EXECUTABLE=<python.exe> from an install with the import library")
 endif()
 message(STATUS "Kernel module: _nproto_kernel${PY_SUFFIX}  (Python headers: ${BLENDER_PYTHON_INCLUDE})")
 
@@ -152,7 +154,7 @@ if(APPLE)
   target_link_options(_omni_solid PRIVATE -O3 -flto=thin -undefined dynamic_lookup)
   target_link_libraries(_omni_solid PRIVATE "-framework Accelerate")   # supernodal sparse LDL^T
 elseif(WIN32)
-  target_link_libraries(_omni_solid PRIVATE ${PY_IMPLIB})          # python313.lib
+  target_link_libraries(_omni_solid PRIVATE ${PY_IMPLIB})
 endif()
 # (Linux: Python's symbols come from the running interpreter, nothing to link)
 

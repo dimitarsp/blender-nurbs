@@ -9,12 +9,13 @@ The all-platform zip holds every kernel build; a per-platform zip only its
 own (a fraction of the size), named like Blender's own `extension build
 --split-platforms`.
 
-The kernel is a compiled module, one file per platform, all side by side in
-blender_nurbs/kernel/ (Python loads the one whose suffix matches it):
+Each kernel module targets a platform and Python version. The modules sit side
+by side in blender_nurbs/kernel/ (Python loads the one whose suffix matches it):
 
     _nproto_kernel.cpython-313-darwin.so            macOS (arm64, Intel, or both: read from the file)
     _nproto_kernel.cp313-win_amd64.pyd              Windows x64
-    _nproto_kernel.cp313-win_arm64.pyd              Windows arm64
+    _nproto_kernel.cp311-win_arm64.pyd              Windows ARM64, Blender 5.0
+    _nproto_kernel.cp313-win_arm64.pyd              Windows ARM64, Blender 5.1 onward
     _nproto_kernel.cpython-313-x86_64-linux-gnu.so  Linux x64
 
 The zip's blender_manifest.toml lists exactly the platforms found, so Blender

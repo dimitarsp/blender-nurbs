@@ -12,8 +12,7 @@ env:
   USD_BREP_COMMIT: 3fd5b9548d19aa8c12c29bc9637a96d42a06f8a5
   PYBIND11_VERSION: '2.13.6'
   EIGEN_VERSION: '3.4.0'
-  BLENDER_SERIES: '5.2'
-  BLENDER_VERSION: '5.2.1'
+  KERNEL_CACHE: '1'
 
 jobs:
   build:
@@ -22,15 +21,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        id: py311
+        with:
+          python-version: '3.11.9'
+          architecture: arm64
+      - uses: actions/setup-python@v5
+        id: py313
         with:
           python-version: '3.13'
           architecture: arm64
       - name: Restore kernel
         id: kernel
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: blender_nurbs/kernel/_nproto_kernel.cp313-win_arm64.pyd
-          key: kernel-windows-arm64-${{ env.USD_BREP_COMMIT }}-${{ env.PYBIND11_VERSION }}-${{ env.EIGEN_VERSION }}-${{ hashFiles('kernel_build/**', '.github/workflows/windows-arm64.yml') }}
+          path: blender_nurbs/kernel/_nproto_kernel.cp3*-win_arm64.pyd
+          key: kernel-windows-arm64-${{ env.KERNEL_CACHE }}-${{ env.USD_BREP_COMMIT }}-${{ env.PYBIND11_VERSION }}-${{ env.EIGEN_VERSION }}-${{ hashFiles('kernel_build/**') }}
       - name: Fetch kernel sources
         if: steps.kernel.outputs.cache-hit != 'true'
         shell: bash
@@ -40,21 +45,43 @@ jobs:
           git -C third_party/usd-brep checkout -q FETCH_HEAD
           python -m pip install --target third_party/pybind11_pkg "pybind11==$PYBIND11_VERSION"
           git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com/libeigen/eigen.git third_party/eigen
-      - name: Build native ARM64 kernel
+      - name: Build native ARM64 kernels for Blender 5.0 and 5.1+
         if: steps.kernel.outputs.cache-hit != 'true'
+        env:
+          PY311: ${{ steps.py311.outputs.python-path }}
+          PY313: ${{ steps.py313.outputs.python-path }}
         run: |
-          cmake -S kernel_build -B kernel_build/build -A ARM64 "-DPython3_EXECUTABLE=$((Get-Command python).Source)"
+          $targets = @{ '3.11' = $env:PY311; '3.13' = $env:PY313 }
+          foreach ($version in '3.11', '3.13') {
+              cmake -S kernel_build -B kernel_build/build -A ARM64 "-DPython3_EXECUTABLE=$($targets[$version])" "-DBLENDER_PYTHON_VERSION=$version"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cmake --build kernel_build/build --config Release --parallel 4
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Verify both native kernel modules
+        env:
+          PY311: ${{ steps.py311.outputs.python-path }}
+          PY313: ${{ steps.py313.outputs.python-path }}
+        run: |
+          foreach ($python in $env:PY311, $env:PY313) {
+              & $python -c "import sys, sysconfig; sys.path.insert(0, 'blender_nurbs/kernel'); import _nproto_kernel; suffix = sysconfig.get_config_var('EXT_SUFFIX'); assert suffix.endswith('-win_arm64.pyd') and _nproto_kernel.__file__.endswith(suffix)"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Cache built kernels
+        if: steps.kernel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: blender_nurbs/kernel/_nproto_kernel.cp3*-win_arm64.pyd
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
+      - name: Package the extension
+        run: python tools/package_extension.py --split
+      - name: Download the minimum supported Blender for Windows ARM64
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('blender_nurbs/blender_manifest.toml', 'rb'))['blender_version_min'])"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build kernel_build/build --config Release --parallel 4
-      - name: Verify native kernel and package the extension
-        run: |
-          python -c "import sys; sys.path.insert(0, 'blender_nurbs/kernel'); import _nproto_kernel; assert _nproto_kernel.__file__.endswith('.cp313-win_arm64.pyd')"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/package_extension.py --split
-      - name: Download native Blender
-        run: |
-          $build = "blender-$env:BLENDER_VERSION-windows-arm64"
-          curl.exe -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$build.zip" "https://download.blender.org/release/Blender$env:BLENDER_SERIES/$build.zip"
+          $series = ($version -split '\.')[0..1] -join '.'
+          $build = "blender-$version-windows-arm64"
+          curl.exe -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$build.zip" "https://download.blender.org/release/Blender$series/$build.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           tar.exe -xf "$build.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

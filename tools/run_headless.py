@@ -18,6 +18,7 @@ summary gives the peak memory and the time.
 
 Defaults come from NURBS_TEST_MAX_MEM (8G) and NURBS_TEST_TIMEOUT (900 s); Blender is
 $BLENDER, else /Applications/Blender.app, else `blender` on the PATH.
+On Windows, install psutil in the Python that runs this script.
 Blender runs get `-b --factory-startup`; a guard inside Blender also exits it when this
 wrapper dies (killed by a tool timeout, say), so no orphaned run keeps growing.
 """
@@ -30,6 +31,12 @@ import signal
 import subprocess
 import sys
 import time
+
+if sys.platform == "win32":
+    try:
+        import psutil
+    except ImportError:
+        sys.exit("run_headless: on Windows, install psutil with python -m pip install psutil")
 
 POLL = 0.5
 GUARD = ("import os, threading, time\n"
@@ -70,7 +77,12 @@ if sys.platform == "darwin":
 
 
 def proc_mem(pid):
-    """Bytes the process holds: macOS phys_footprint, Linux RSS + swap, else 0."""
+    """Bytes the process holds: macOS phys_footprint, Linux RSS + swap, Windows private bytes."""
+    if sys.platform == "win32":
+        try:
+            return psutil.Process(pid).memory_info().private
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return 0
     if _libproc is not None:
         buf = (ctypes.c_uint64 * 64)()                    # rusage_info_v2 fits easily
         if _libproc.proc_pid_rusage(pid, 2, ctypes.byref(buf)) == 0:
@@ -89,6 +101,11 @@ def proc_mem(pid):
 
 def tree(root):
     """The root and all its descendants (by parent pid)."""
+    if sys.platform == "win32":
+        try:
+            return [root, *(child.pid for child in psutil.Process(root).children(recursive=True))]
+        except psutil.NoSuchProcess:
+            return []
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
@@ -110,6 +127,13 @@ def tree(root):
 
 def kill_tree(root):
     pids = tree(root)
+    if sys.platform == "win32":
+        for pid in reversed(pids):
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for p in reversed(pids):
             try:
@@ -179,7 +203,10 @@ def main(argv=None):
     def on_signal(signum, _frame):
         kill_tree(proc.pid)
         sys.exit(128 + signum)
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
+    for s in signals:
         signal.signal(s, on_signal)
 
     while proc.poll() is None:

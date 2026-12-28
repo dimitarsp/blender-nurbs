@@ -1,0 +1,80 @@
+name: Windows ARM64 extension
+
+on:
+  push:
+    branches: [master, windows-arm64-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  USD_BREP_COMMIT: 3fd5b9548d19aa8c12c29bc9637a96d42a06f8a5
+  PYBIND11_VERSION: '2.13.6'
+  EIGEN_VERSION: '3.4.0'
+  BLENDER_SERIES: '5.2'
+  BLENDER_VERSION: '5.2.1'
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Restore kernel
+        id: kernel
+        uses: actions/cache@v4
+        with:
+          path: blender_nurbs/kernel/_nproto_kernel.cp313-win_arm64.pyd
+          key: kernel-windows-arm64-${{ env.USD_BREP_COMMIT }}-${{ env.PYBIND11_VERSION }}-${{ env.EIGEN_VERSION }}-${{ hashFiles('kernel_build/**', '.github/workflows/windows-arm64.yml') }}
+      - name: Fetch kernel sources
+        if: steps.kernel.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git init -q third_party/usd-brep
+          git -C third_party/usd-brep fetch -q --depth 1 https://github.com/NVIDIA-Omniverse/usd-brep.git "$USD_BREP_COMMIT"
+          git -C third_party/usd-brep checkout -q FETCH_HEAD
+          python -m pip install --target third_party/pybind11_pkg "pybind11==$PYBIND11_VERSION"
+          git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com/libeigen/eigen.git third_party/eigen
+      - name: Build native ARM64 kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: |
+          cmake -S kernel_build -B kernel_build/build -A ARM64 "-DPython3_EXECUTABLE=$((Get-Command python).Source)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build kernel_build/build --config Release --parallel 4
+      - name: Verify native kernel and package the extension
+        run: |
+          python -c "import sys; sys.path.insert(0, 'blender_nurbs/kernel'); import _nproto_kernel; assert _nproto_kernel.__file__.endswith('.cp313-win_arm64.pyd')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/package_extension.py --split
+      - name: Download native Blender
+        run: |
+          $build = "blender-$env:BLENDER_VERSION-windows-arm64"
+          curl.exe -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$build.zip" "https://download.blender.org/release/Blender$env:BLENDER_SERIES/$build.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar.exe -xf "$build.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BLENDER=$PWD/$build/blender.exe" >> $env:GITHUB_ENV
+      - name: Validate the archive and test the kernel in Blender
+        run: |
+          python -m pip install psutil==7.2.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = Get-Item dist/*-windows_arm64.zip
+          python tools/run_headless.py --cmd $env:BLENDER --factory-startup --command extension validate $archive.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in @('test_headless', 'test_solid_body', 'test_scanfit', 'test_kkt_refactor')) {
+              python tools/run_headless.py "tests/$test.py" 2>&1 | Tee-Object -FilePath "$test.log"
+              if ($LASTEXITCODE -ne 0 -or -not (Select-String -Quiet -Path "$test.log" -Pattern '^ALL OK')) {
+                  throw "Blender test failed: $test"
+              }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nurbs-modeling-windows-arm64
+          path: dist/*-windows_arm64.zip
+          if-no-files-found: error
+          compression-level: 0
